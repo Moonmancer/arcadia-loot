@@ -90,6 +90,23 @@ function debounce(fn, ms) {
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
 
+// Zahlenfeld mit eigenen −/+ Knöpfen statt der Browser-Pfeile. Klicks lösen sofort „input“ aus und – kurz nach
+// dem letzten Klick – einmal „change“, damit schnelles Hochzählen nur einmal speichert.
+function numberStepper(input) {
+  const min = input.min === '' ? -Infinity : Number(input.min);
+  const max = input.max === '' ? Infinity : Number(input.max);
+  const fireChange = debounce(() => input.dispatchEvent(new Event('change')), 500);
+  const step = (d) => {
+    const next = Math.min(max, Math.max(min, (Number(input.value) || 0) + d));
+    if (String(next) === input.value) return;
+    input.value = String(next);
+    input.dispatchEvent(new Event('input'));
+    fireChange();
+  };
+  const btn = (d, label, title) => h('button', { type: 'button', class: 'step-btn', title, tabindex: '-1', onclick: () => step(d) }, label);
+  return h('span', { class: 'number-stepper' }, btn(-1, '−', 'Weniger'), input, btn(1, '+', 'Mehr'));
+}
+
 // ---------- Dialoge (statt confirm/prompt) ----------
 
 // Eigener Dialog: Titel, Text, Liste offener Punkte, Felder (radio/check/text) und Knöpfe.
@@ -146,7 +163,7 @@ function dialog({ title, text, items = [], fields = [], buttons }) {
           if (e.key === 'Enter') close(buttons.find((b) => b.primary)?.value ?? buttons[0].value);
         });
         firstInput ??= n;
-        return h('label', { class: 'dialog-option dialog-amount' }, n, h('span', {}, f.label),
+        return h('label', { class: 'dialog-option dialog-amount' }, numberStepper(n), h('span', {}, f.label),
           f.hint ? h('span', { class: 'muted small', style: 'margin-left:auto' }, f.hint) : null);
       }
       if (f.type === 'check') {
@@ -559,9 +576,9 @@ async function viewParty(id) {
   // Partypreis
   let priceSetting;
   if (isAdmin) {
-    const pct = h('input', { type: 'number', min: 0, max: 100, value: party.party_price_pct, style: 'width:80px' });
+    const pct = h('input', { type: 'number', min: 0, max: 100, value: party.party_price_pct, class: 'amount-input' });
     priceSetting = h('div', { class: 'row' },
-      h('span', {}, 'Partypreis'), pct, h('span', {}, '% vom Marktpreis'),
+      h('span', {}, 'Partypreis'), numberStepper(pct), h('span', {}, '% vom Marktpreis'),
       h('button', {
         class: 'small',
         onclick: action(async () => {
@@ -1826,7 +1843,7 @@ async function viewRun(id) {
           if (n) await setAmount(p.user_id, itemId, n);
         }));
         inp.addEventListener('keydown', (e) => e.key === 'Enter' && inp.blur());
-        return h('li', { class: 'small usual', title: 'In früheren Runs verbraucht – Menge eintragen' }, inp, nameOf(itemId),
+        return h('li', { class: 'small usual', title: 'In früheren Runs verbraucht – Menge eintragen' }, numberStepper(inp), nameOf(itemId),
           h('span', { class: 'muted', style: 'margin-left:auto' }, 'bisher üblich'));
       });
       const lines = mine.map((c) => {
@@ -1837,7 +1854,7 @@ async function viewRun(id) {
         const inp = h('input', { type: 'number', min: 0, value: c.amount, class: 'amount-input' });
         const save = action(() => setAmount(p.user_id, c.item_id, Math.max(0, Math.floor(Number(inp.value) || 0))));
         inp.addEventListener('change', save);
-        return h('li', { class: 'small' }, inp, nameOf(c.item_id),
+        return h('li', { class: 'small' }, numberStepper(inp), nameOf(c.item_id),
           h('span', { class: 'muted', style: 'margin-left:auto' }, costLabel(c)),
           h('button', { class: 'link small', title: 'Entfernen', onclick: action(() => setAmount(p.user_id, c.item_id, 0)) }, '✕'));
       });

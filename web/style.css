@@ -147,6 +147,32 @@ td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: t
 .list li.usual { color: var(--muted); }
 .consumption-cards { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 input.amount-input { width: 64px; flex: none; padding: 3px 6px; text-align: right; }
+/* Zahlenfelder: Browser-Pfeile aus, stattdessen −/+ Knöpfe (stepper() in app.js) */
+input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.number-stepper {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.number-stepper:focus-within { border-color: var(--accent); }
+.number-stepper input.amount-input { border: none; border-radius: 0; background: transparent; width: 48px; text-align: center; padding: 3px 2px; }
+.number-stepper input.amount-input:focus { outline: none; }
+.step-btn {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 8px;
+  font-size: 15px;
+  line-height: 1;
+}
+.step-btn:hover { background: var(--border); color: var(--text); }
+.step-btn:active { background: var(--accent); color: var(--accent-text); }
 input.price-input { width: 92px; flex: none; padding: 3px 6px; text-align: right; font-variant-numeric: tabular-nums; }
 .badge.badge-before { margin: 0 6px 0 0; }   /* vor Zahlen, damit rechtsbündige Werte nicht springen */
 .badge.good { color: var(--good); border-color: var(--good); }
