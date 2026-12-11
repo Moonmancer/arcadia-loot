@@ -250,7 +250,9 @@ window.addEventListener('hashchange', route);
 // Abrechnung eines Runs: Empfänger zahlen den Partypreis (pct % vom Stückpreis) in die Kasse, Rest ist gratis.
 // Kasse + Verkaufserlöse werden gleichmäßig auf die Teilnehmer verteilt; Saldo = erhält − zahlt.
 // Erwartet interests/participants mit profiles.display_name.
-function settle({ status, pct, drops, interests, participants }) {
+// Verbrauchsmaterialien (consumption: run_consumption-Zeilen mit amount/price) werden vor der Aufteilung
+// aus der Kasse erstattet.
+function settle({ status, pct, drops, interests, participants, consumption = [] }) {
   const open = status === 'offen' || status === 'muell';
   // Stückpreis: Override des Admins, sonst Marktpreis (nur normale Items), sonst NPC-Verkaufspreis
   const unit = (d) => d.price_override ?? (d.is_plain ? unitPrice(d) : null) ?? npcSell(d.npc_price);
@@ -278,12 +280,17 @@ function settle({ status, pct, drops, interests, participants }) {
   }
   const sold = drops.filter((d) => !withInterest.has(d.id) && d.sold_price != null);
   const sales = sold.reduce((s, d) => s + d.sold_price, 0);
-  const shareEach = participants.length ? Math.floor((pot + sales) / participants.length) : 0;
   const partIds = new Set(participants.map((p) => p.user_id));
+  const usedBy = new Map();
+  for (const c of consumption) {
+    if (partIds.has(c.user_id)) usedBy.set(c.user_id, (usedBy.get(c.user_id) ?? 0) + c.amount * c.price);
+  }
+  const reimburse = [...usedBy.values()].reduce((s, v) => s + v, 0);
+  const shareEach = participants.length ? Math.floor((pot + sales - reimburse) / participants.length) : 0;
   const rows = [...people.entries()]
-    .map(([uid, p]) => ({ uid, ...p, gets: partIds.has(uid) ? shareEach : 0 }))
+    .map(([uid, p]) => ({ uid, ...p, used: usedBy.get(uid) ?? 0, gets: partIds.has(uid) ? shareEach + (usedBy.get(uid) ?? 0) : 0 }))
     .map((p) => ({ ...p, saldo: p.gets - p.pays }));
-  return { unit, value, partyPrice, handouts, pot, sold, sales, shareEach, missingPrice, rows, partIds };
+  return { unit, value, partyPrice, handouts, pot, sold, sales, reimburse, shareEach, missingPrice, rows, partIds };
 }
 
 // ---------- Partys ----------
@@ -304,13 +311,14 @@ async function openTasks() {
   const runIds = unpaid.map((u) => u.run_id);
   let payouts = [];
   if (runIds.length) {
-    const [drops, interests, participants] = await Promise.all([
+    const [drops, interests, participants, consumption] = await Promise.all([
       q(sb.from('drop_overview').select('*').in('run_id', runIds)),
       q(sb.from('interests')
         .select('drop_id, user_id, share, source, profiles!interests_user_id_fkey(display_name), drops!inner(run_id)')
         .in('drops.run_id', runIds)),
       q(sb.from('run_participants').select('run_id, user_id, paid_at, profiles!run_participants_user_id_fkey(display_name)')
         .in('run_id', runIds)),
+      q(sb.from('run_consumption').select('run_id, user_id, amount, price').in('run_id', runIds)),
     ]);
     payouts = unpaid.map((u) => {
       const calc = settle({
@@ -319,6 +327,7 @@ async function openTasks() {
         drops: drops.filter((d) => d.run_id === u.run_id),
         interests: interests.filter((i) => i.drops.run_id === u.run_id),
         participants: participants.filter((p) => p.run_id === u.run_id),
+        consumption: consumption.filter((c) => c.run_id === u.run_id),
       });
       return { run: u.runs, saldo: calc.rows.find((r) => r.uid === me.id)?.saldo ?? 0 };
     });
@@ -399,12 +408,13 @@ function parseZeny(text) {
 
 async function viewParty(id) {
   id = Number(id);
-  const [party, members, runs, trash] = await Promise.all([
+  const [party, members, runs, trash, consumables] = await Promise.all([
     q(sb.from('parties').select('id, name, created_by, party_price_pct').eq('id', id).maybeSingle()),
     q(sb.from('party_members').select('user_id, role, profiles(display_name, avatar_url)').eq('party_id', id)),
     q(sb.from('runs').select('id, title, status, created_at, drops(count)').eq('party_id', id)
       .order('created_at', { ascending: false })),
     q(sb.from('party_trash').select('item_id, items(name, type, icon, slots, npc_price)').eq('party_id', id)),
+    q(sb.from('party_consumables').select('item_id, price, items(name, type, icon, slots)').eq('party_id', id)),
   ]);
   if (!party) return h('p', { class: 'muted' }, 'Party nicht gefunden oder kein Zugriff.');
 
@@ -544,6 +554,80 @@ async function viewParty(id) {
     }),
   }, 'Party löschen');
 
+  // Verbrauchsmaterialien: Preisliste der Party (Admins pflegen, alle sehen)
+  consumables.sort(byCategory((c) => c.items?.type, (c) => c.items?.name, (c) => c.item_id));
+  const consumableIds = new Set(consumables.map((c) => c.item_id));
+  const savePrice = async (itemId, input) => {
+    const price = parseZeny(input.value);
+    if (price == null) return toast('Bitte einen Preis eingeben', true);
+    await q(sb.from('party_consumables').update({ price }).eq('party_id', id).eq('item_id', itemId));
+    input.defaultValue = zenyFmt.format(price);
+    toast('Preis gespeichert');
+  };
+  const consumableList = consumables.length
+    ? h('ul', { class: 'list' }, consumables.map((c) => {
+        const inp = h('input', { type: 'text', inputmode: 'numeric', class: 'price-input', value: zenyFmt.format(c.price) });
+        const save = action(() => savePrice(c.item_id, inp));
+        inp.addEventListener('keydown', (e) => e.key === 'Enter' && save(e));
+        return h('li', {},
+          icon(c.items?.icon),
+          h('span', {}, (c.items?.name ?? `#${c.item_id}`) + (c.items?.slots ? ` [${c.items.slots}]` : '')),
+          h('span', { class: 'row', style: 'margin-left:auto;flex-wrap:nowrap' },
+            isAdmin ? [inp, h('button', { class: 'link small', title: 'Preis übernehmen', onclick: save }, '✎'),
+              h('button', {
+                class: 'small danger',
+                onclick: action(async () => {
+                  if (!await confirmBox('Verbrauchsmaterial entfernen', `${c.items?.name ?? c.item_id} von der Preisliste nehmen? ` +
+                    'Bereits eingetragener Verbrauch in Runs bleibt erhalten.', 'Entfernen', true)) return;
+                  await q(sb.from('party_consumables').delete().eq('party_id', id).eq('item_id', c.item_id));
+                  rerender();
+                }),
+              }, 'Entfernen')]
+              : h('strong', {}, zeny(c.price))));
+      }))
+    : h('p', { class: 'muted small', style: 'margin:0' }, 'Noch keine Verbrauchsmaterialien mit Preis hinterlegt.');
+  let consumableAdd = null;
+  if (isAdmin) {
+    const search = h('input', { type: 'search', placeholder: 'Verbrauchsmaterial hinzufügen (Name oder ID)' });
+    const results = h('ul', { class: 'list' });
+    search.addEventListener('input', debounce(async () => {
+      const term = search.value.trim();
+      if (term.length < 2 && !/^[0-9]+$/.test(term)) return results.replaceChildren();
+      try {
+        let query = sb.from('items').select('item_id, name, icon, slots').limit(15);
+        query = /^[0-9]+$/.test(term) ? query.eq('item_id', Number(term)) : query.ilike('name', `%${term}%`).order('name');
+        const found = await q(query);
+        results.replaceChildren(...found.map((it) => {
+          const price = h('input', { type: 'text', inputmode: 'numeric', class: 'price-input', placeholder: 'Preis' });
+          const add = action(async () => {
+            const value = parseZeny(price.value);
+            if (value == null) return price.focus();
+            await q(sb.from('party_consumables').insert({ party_id: id, item_id: it.item_id, price: value }));
+            toast(`${it.name} hinzugefügt`);
+            rerender();
+          });
+          price.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
+          return h('li', {},
+            icon(it.icon),
+            h('span', {}, it.name + (it.slots ? ` [${it.slots}]` : '')),
+            h('span', { class: 'muted small' }, `#${it.item_id}`),
+            consumableIds.has(it.item_id)
+              ? h('span', { class: 'badge', style: 'margin-left:auto' }, 'schon in der Liste')
+              : h('span', { class: 'row', style: 'margin-left:auto;flex-wrap:nowrap' }, price, h('button', { class: 'small', onclick: add }, 'Hinzufügen')));
+        }));
+        if (!found.length) results.append(h('li', { class: 'muted small' }, 'Nichts gefunden.'));
+      } catch (e) { toast(e.message, true); }
+    }, 300));
+    consumableAdd = h('div', { class: 'stack', style: 'margin-top:12px' }, search, results);
+  }
+  const consumableBox = h('div', {},
+    h('h2', {}, `Verbrauchsmaterialien (${consumables.length})`),
+    h('div', { class: 'panel' },
+      h('p', { class: 'muted small', style: 'margin-top:0' },
+        'Preis pro Stück, mit dem der Verbrauch eines Teilnehmers in der Abrechnung aus der Kasse erstattet wird. ' +
+        'Preisänderungen gelten für alle Runs, die noch nicht in der Auszahlung sind.'),
+      consumableList, consumableAdd));
+
   // Einladungslinks
   let inviteBox = null;
   if (canInvite) {
@@ -654,6 +738,7 @@ async function viewParty(id) {
     h('h2', {}, `Mitglieder (${members.length})`),
     h('div', { class: 'panel' }, memberList, addMember),
     inviteBox,
+    consumableBox,
     h('div', { class: 'row spread' },
       h('h2', {}, `Müll-Liste (${trash.length})`),
       isAdmin && trash.length ? h('button', {
@@ -724,6 +809,10 @@ async function viewRun(id) {
     q(sb.from('run_participants').select('user_id, paid_at, profiles!run_participants_user_id_fkey(display_name)').eq('run_id', id)),
     q(sb.from('wishlist').select('item_id')),
   ]);
+  const [consumables, consumption] = await Promise.all([
+    q(sb.from('party_consumables').select('item_id, price, items(name, type, icon)').eq('party_id', run.party_id)),
+    q(sb.from('run_consumption').select('user_id, item_id, amount, price').eq('run_id', id)),
+  ]);
   // Historie der letzten 10 Runs: was wurde mit übrigen Items gemacht → Vorbelegung in „Verkauf & Rest“
   const trends = run.status === 'verkauf' ? await q(sb.rpc('leftover_trends', { p_run: id })) : [];
   const trendBy = new Map(trends.map((t) => [t.item_id, t]));
@@ -762,7 +851,7 @@ async function viewRun(id) {
     list.sort((a, b) => (b.roll ?? 0) - (a.roll ?? 0) || a.profiles.display_name.localeCompare(b.profiles.display_name));
   }
 
-  const calc = settle({ status, pct, drops, interests, participants });
+  const calc = settle({ status, pct, drops, interests, participants, consumption });
   const { unit, value, partyPrice, handouts } = calc;
   const total = drops.reduce((s, d) => s + (value(d) ?? 0), 0);
   const leftovers = drops.filter((d) => !byDrop.has(d.id));          // ohne Empfänger
@@ -1484,8 +1573,8 @@ async function viewRun(id) {
 
   // ----- Abrechnung: Empfänger zahlen den Partypreis, Kasse + Verkäufe gehen an die Teilnehmer -----
   let summary = null;
-  if (drops.length && handouts.length) {
-    const { pot, sold, sales, shareEach, missingPrice, partIds } = calc;
+  if (drops.length && (handouts.length || consumption.length)) {
+    const { pot, sold, sales, reimburse, shareEach, missingPrice, partIds } = calc;
     const rowsSum = [...calc.rows].sort((a, b) => a.saldo - b.saldo);
     const showPaid = ['auszahlung', 'beendet'].includes(status);
 
@@ -1508,6 +1597,7 @@ async function viewRun(id) {
         h('div', { class: 'panel' }, h('div', { class: 'muted small' }, 'Kasse aus Partypreisen'), h('strong', {}, zeny(pot))),
         h('div', { class: 'panel' }, h('div', { class: 'muted small' }, `Verkäufe (${sold.length})`), h('strong', {}, zeny(sales)),
           trashSold.length ? h('div', { class: 'muted small' }, `davon Müll (${trashSold.length}): ${zeny(trashSum)}`) : null),
+        reimburse ? h('div', { class: 'panel' }, h('div', { class: 'muted small' }, 'Verbrauch erstattet'), h('strong', {}, '− ' + zeny(reimburse))) : null,
         h('div', { class: 'panel' }, h('div', { class: 'muted small' }, `Anteil pro Teilnehmer (${participants.length})`), h('strong', {}, zeny(shareEach))),
         !open && unsold.length ? h('div', { class: 'panel' },
           h('div', { class: 'muted small' }, `Noch übrig (${unsold.length})`),
@@ -1518,12 +1608,14 @@ async function viewRun(id) {
       h('div', { class: 'table-wrap' }, h('table', {},
         h('thead', {}, h('tr', {},
           h('th', {}, 'Spieler'), h('th', { class: 'hide-sm' }, 'Items'),
-          h('th', { class: 'num' }, 'Zahlt'), h('th', { class: 'num' }, 'Erhält'), h('th', { class: 'num' }, 'Saldo'),
+          h('th', { class: 'num' }, 'Zahlt'), reimburse ? h('th', { class: 'num', title: 'Erstattung für Verbrauchsmaterial (in „Erhält“ enthalten)' }, 'Verbrauch') : null,
+          h('th', { class: 'num' }, 'Erhält'), h('th', { class: 'num' }, 'Saldo'),
           showPaid ? h('th', {}, 'Ausgezahlt') : null)),
         h('tbody', {}, rowsSum.map((p) => h('tr', {},
           h('td', {}, p.uid === me.id ? h('strong', {}, p.name) : p.name),
           h('td', { class: 'small muted hide-sm' }, p.items.join(', ') || '–'),
           h('td', { class: 'num' }, zeny(p.pays)),
+          reimburse ? h('td', { class: 'num muted' }, p.used ? zeny(p.used) : '–') : null,
           h('td', { class: 'num' }, zeny(p.gets)),
           h('td', { class: 'num', style: `color:var(${p.saldo < 0 ? '--bad' : '--good'})` },
             (p.saldo > 0 ? '+' : '') + zeny(p.saldo)),
@@ -1532,6 +1624,7 @@ async function viewRun(id) {
       )),
       h('p', { class: 'muted small' },
         'Negativer Saldo: an die Kasse zahlen. Positiver Saldo: bekommt Zeny aus der Kasse. Rest-Items sind gratis. ' +
+        (reimburse ? 'Verbrauch wird vor der Aufteilung aus der Kasse erstattet und ist in „Erhält“ enthalten. ' : '') +
         (!open && unsold.length ? 'Noch übrige Drops sind nicht enthalten.' : '')),
     );
   }
@@ -1585,13 +1678,79 @@ async function viewRun(id) {
     );
   }
 
+  // ----- Verbrauchsmaterialien pro Teilnehmer -----
+  let consumptionBox = null;
+  const consumptionEditable = ['offen', 'muell', 'abholung', 'verkauf'].includes(status);
+  if (consumables.length || consumption.length) {
+    consumables.sort(byCategory((c) => c.items?.type, (c) => c.items?.name, (c) => c.item_id));
+    const nameOf = (itemId) => consumables.find((c) => c.item_id === itemId)?.items?.name ?? `#${itemId}`;
+    const canEditFor = (uid) => consumptionEditable && (uid === me.id || isSeller);
+    const setAmount = async (uid, itemId, amount) => {
+      const existing = consumption.find((c) => c.user_id === uid && c.item_id === itemId);
+      if (!amount) {
+        if (existing) await q(sb.from('run_consumption').delete().eq('run_id', id).eq('user_id', uid).eq('item_id', itemId));
+      } else if (existing) {
+        await q(sb.from('run_consumption').update({ amount }).eq('run_id', id).eq('user_id', uid).eq('item_id', itemId));
+      } else {
+        await q(sb.from('run_consumption').insert({ run_id: id, user_id: uid, item_id: itemId, amount }));
+      }
+      rerender();
+    };
+    const card = (p) => {
+      const mine = consumption.filter((c) => c.user_id === p.user_id)
+        .sort((a, b) => nameOf(a.item_id).localeCompare(nameOf(b.item_id)));
+      const sum = mine.reduce((s, c) => s + c.amount * c.price, 0);
+      const editable = canEditFor(p.user_id);
+      const lines = mine.map((c) => {
+        if (!editable) {
+          return h('li', { class: 'small' }, `${zenyFmt.format(c.amount)}× ${nameOf(c.item_id)}`,
+            h('span', { class: 'muted', style: 'margin-left:auto' }, zeny(c.amount * c.price)));
+        }
+        const inp = h('input', { type: 'number', min: 0, value: c.amount, class: 'amount-input' });
+        const save = action(() => setAmount(p.user_id, c.item_id, Math.max(0, Math.floor(Number(inp.value) || 0))));
+        inp.addEventListener('change', save);
+        return h('li', { class: 'small' }, inp, nameOf(c.item_id),
+          h('span', { class: 'muted', style: 'margin-left:auto' }, zeny(c.amount * c.price)),
+          h('button', { class: 'link small', title: 'Entfernen', onclick: action(() => setAmount(p.user_id, c.item_id, 0)) }, '✕'));
+      });
+      let adder = null;
+      const free = consumables.filter((c) => !mine.some((m) => m.item_id === c.item_id));
+      if (editable && free.length) {
+        const sel = h('select', {}, h('option', { value: '' }, '+ Material …'),
+          free.map((c) => h('option', { value: c.item_id }, `${c.items?.name ?? c.item_id} (${zeny(c.price)})`)));
+        const amt = h('input', { type: 'number', min: 1, value: 1, class: 'amount-input' });
+        const add = action(async () => {
+          if (!sel.value) return sel.focus();
+          await setAmount(p.user_id, Number(sel.value), Math.max(1, Math.floor(Number(amt.value) || 1)));
+        });
+        amt.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
+        adder = h('div', { class: 'row', style: 'margin-top:6px;flex-wrap:nowrap' }, amt, sel,
+          h('button', { class: 'small', onclick: add }, 'Hinzufügen'));
+      }
+      return h('div', { class: 'panel', style: p.user_id === me.id ? 'border-color:var(--accent)' : '' },
+        h('div', { class: 'row spread' }, h('strong', {}, p.profiles.display_name), h('span', { class: 'muted small' }, zeny(sum))),
+        mine.length ? h('ul', { class: 'list' }, lines) : h('p', { class: 'muted small', style: 'margin:4px 0' }, 'Nichts eingetragen.'),
+        adder);
+    };
+    const totalUsed = consumption.reduce((s, c) => s + c.amount * c.price, 0);
+    consumptionBox = h('div', {},
+      h('h2', {}, `Verbrauch (${zeny(totalUsed)})`),
+      h('p', { class: 'muted small' }, consumptionEditable
+        ? 'Was jeder während des Runs verbraucht hat – wird in der Abrechnung aus der Kasse erstattet. ' +
+          'Jeder trägt für sich ein, Admins und Verkäufer für alle. Ab der Auszahlung fest.'
+        : 'Verbrauch ist ab der Auszahlung fest.'),
+      h('div', { class: 'cards' }, [...participants]
+        .sort((a, b) => (a.user_id === me.id ? -1 : b.user_id === me.id ? 1 : 0))
+        .map(card)));
+  }
+
   const sections = open
-    ? [participantBox, importBox, summary]
+    ? [participantBox, importBox, consumptionBox, summary]
     : status === 'beendet'
-      ? [suggestBox, summary, pickupBox]
+      ? [suggestBox, summary, consumptionBox, pickupBox]
       : status === 'auszahlung'
-        ? [summary, pickupBox]
-      : [pickupBox, restBar, summary];
+        ? [summary, consumptionBox, pickupBox]
+      : [pickupBox, restBar, consumptionBox, summary];
 
   return h('div', {},
     h('p', { class: 'small' }, h('a', { href: `#/party/${run.party_id}` }, '← ' + run.parties.name)),

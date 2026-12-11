@@ -119,11 +119,15 @@ Fertig:
   Links. `invite_info(token)` / `join_party(token)` für jeden Angemeldeten; Beitritt als `teilnehmer`.
   Frontend: Route `#/einladung/<token>`; Token wird in localStorage gemerkt, weil der Discord-Login den
   #-Teil verliert, und nach dem Login wieder geöffnet.
+- Verbrauchsmaterialien (020): `party_consumables` (Preisliste pro Party, Admins pflegen in der Party-Ansicht),
+  `run_consumption` (Menge pro Teilnehmer/Item; `price` per Trigger aus der Liste, Listenänderung gilt für Runs vor
+  `auszahlung`). Eintragen: selbst oder Admin/Verkäufer, bis `verkauf`. `settle()` erstattet Verbrauch vor der
+  Aufteilung: Anteil = (Kasse + Verkäufe − Verbrauch) ÷ Teilnehmer, „Erhält“ = Anteil + eigener Verbrauch.
 - Startseite „Offen bei dir“: eigene nicht abgeholte Anteile (Runs in abholung/verkauf/auszahlung) und
   eigener Saldo in Runs der Phase auszahlung, solange nicht als ausgezahlt markiert. Abrechnung steckt in
   `settle()` in `app.js` und wird von Run-Ansicht und Startseite gemeinsam genutzt.
 - Migrationen lokal mit PGlite getestet (Auth-Stubs).
-- **Live:** Supabase-Projekt `puddakqxselbytszbzhw` (Frankfurt), Migrationen 001–019 eingespielt,
+- **Live:** Supabase-Projekt `puddakqxselbytszbzhw` (Frankfurt), Migrationen 001–020 eingespielt,
   `sync-arcadia` deployt, Secrets + Vault gesetzt, Items/Icons/Preise geladen, Cron-Jobs aktiv.
   GitHub-Repo `Moonmancer/arcadia-loot` (öffentlich); Pages aktiv (Source: GitHub Actions).
 
