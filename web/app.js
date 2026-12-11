@@ -112,6 +112,33 @@ function dialog({ title, text, items = [], fields = [], buttons }) {
         }));
       }
       if (f.type === 'heading') return h('div', { class: 'muted small dialog-heading' }, f.label);
+      if (f.type === 'itemsearch') {
+        const search = h('input', { type: 'search', placeholder: f.placeholder ?? 'Item suchen (Name oder ID)' });
+        const results = h('ul', { class: 'list dialog-results' });
+        const chosen = h('div', { class: 'small' });
+        const pick = (it) => {
+          values[f.name] = it;
+          chosen.replaceChildren('Ausgewählt: ', h('strong', {}, it.name), h('span', { class: 'muted' }, ` #${it.item_id}`));
+          results.replaceChildren();
+          search.value = '';
+        };
+        search.addEventListener('input', debounce(async () => {
+          const term = search.value.trim();
+          if (term.length < 2 && !/^[0-9]+$/.test(term)) return results.replaceChildren();
+          try {
+            let query = sb.from('items').select('item_id, name, icon').limit(8);
+            query = /^[0-9]+$/.test(term) ? query.eq('item_id', Number(term)) : query.ilike('name', `%${term}%`).order('name');
+            const found = await q(query);
+            results.replaceChildren(...found.map((it) => h('li', {},
+              icon(it.icon), h('span', {}, it.name), h('span', { class: 'muted small' }, `#${it.item_id}`),
+              f.exclude?.has(it.item_id)
+                ? h('span', { class: 'badge', style: 'margin-left:auto' }, 'schon in der Liste')
+                : h('button', { class: 'small', style: 'margin-left:auto', onclick: () => pick(it) }, 'Wählen'))));
+            if (!found.length) results.append(h('li', { class: 'muted small' }, 'Nichts gefunden.'));
+          } catch (e) { toast(e.message, true); }
+        }, 300));
+        return h('div', { class: 'stack dialog-field' }, search, results, chosen);
+      }
       if (f.type === 'number') {
         const n = h('input', { type: 'number', min: 0, value: f.value ?? '', placeholder: '–', class: 'amount-input' });
         n.addEventListener('input', () => { values[f.name] = n.value; });
@@ -569,16 +596,19 @@ async function viewParty(id) {
   // Verbrauchsmaterialien: Preisliste der Party (Admins pflegen, alle sehen)
   consumables.sort(byCategory((c) => c.items?.type, (c) => c.items?.name, (c) => c.item_id));
   const consumableIds = new Set(consumables.map((c) => c.item_id));
+  // Preise legen nur Admins fest; leer = „Preis fehlt“ (Verbrauch wird dann mit 0 z erstattet)
   const savePrice = async (itemId, input) => {
     const price = parseZeny(input.value);
-    if (price == null) return toast('Bitte einen Preis eingeben', true);
     await q(sb.from('party_consumables').update({ price }).eq('party_id', id).eq('item_id', itemId));
-    input.defaultValue = zenyFmt.format(price);
-    toast('Preis gespeichert');
+    input.defaultValue = price == null ? '' : zenyFmt.format(price);
+    toast(price == null ? 'Preis entfernt' : 'Preis gespeichert');
+    rerender();
   };
+  const missingPrices = consumables.filter((c) => c.price == null).length;
   const consumableList = consumables.length
     ? h('ul', { class: 'list' }, consumables.map((c) => {
-        const inp = h('input', { type: 'text', inputmode: 'numeric', class: 'price-input', value: zenyFmt.format(c.price) });
+        const inp = h('input', { type: 'text', inputmode: 'numeric', class: 'price-input', placeholder: 'Preis fehlt',
+          value: c.price == null ? '' : zenyFmt.format(c.price) });
         const save = action(() => savePrice(c.item_id, inp));
         inp.addEventListener('keydown', (e) => e.key === 'Enter' && save(e));
         return h('li', {},
@@ -595,11 +625,11 @@ async function viewParty(id) {
                   rerender();
                 }),
               }, 'Entfernen')]
-              : h('strong', {}, zeny(c.price))));
+              : c.price == null ? h('span', { class: 'badge warn' }, 'Preis fehlt') : h('strong', {}, zeny(c.price))));
       }))
-    : h('p', { class: 'muted small', style: 'margin:0' }, 'Noch keine Verbrauchsmaterialien mit Preis hinterlegt.');
+    : h('p', { class: 'muted small', style: 'margin:0' }, 'Noch keine Verbrauchsmaterialien hinterlegt.');
   let consumableAdd = null;
-  if (isAdmin) {
+  if (members.some((m) => m.user_id === me.id)) {
     const search = h('input', { type: 'search', placeholder: 'Verbrauchsmaterial hinzufügen (Name oder ID)' });
     const results = h('ul', { class: 'list' });
     search.addEventListener('input', debounce(async () => {
@@ -610,15 +640,15 @@ async function viewParty(id) {
         query = /^[0-9]+$/.test(term) ? query.eq('item_id', Number(term)) : query.ilike('name', `%${term}%`).order('name');
         const found = await q(query);
         results.replaceChildren(...found.map((it) => {
-          const price = h('input', { type: 'text', inputmode: 'numeric', class: 'price-input', placeholder: 'Preis' });
+          // Nicht-Admins nehmen Materialien ohne Preis auf, den Preis trägt ein Admin nach
+          const price = isAdmin ? h('input', { type: 'text', inputmode: 'numeric', class: 'price-input', placeholder: 'Preis' }) : null;
           const add = action(async () => {
-            const value = parseZeny(price.value);
-            if (value == null) return price.focus();
+            const value = price ? parseZeny(price.value) : null;
             await q(sb.from('party_consumables').insert({ party_id: id, item_id: it.item_id, price: value }));
-            toast(`${it.name} hinzugefügt`);
+            toast(value == null ? `${it.name} hinzugefügt – Preis legt ein Admin fest` : `${it.name} hinzugefügt`);
             rerender();
           });
-          price.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
+          price?.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
           return h('li', {},
             icon(it.icon),
             h('span', {}, it.name + (it.slots ? ` [${it.slots}]` : '')),
@@ -678,7 +708,10 @@ async function viewParty(id) {
     h('div', { class: 'panel' },
       h('p', { class: 'muted small', style: 'margin-top:0' },
         'Preis pro Stück, mit dem der Verbrauch eines Teilnehmers in der Abrechnung aus der Kasse erstattet wird. ' +
-        'Preisänderungen gelten für alle Runs, die noch nicht in der Auszahlung sind.'),
+        'Preisänderungen gelten für alle Runs, die noch nicht in der Auszahlung sind. Neue Materialien kann jedes ' +
+        'Mitglied aufnehmen, den Preis legen Admins fest.'),
+      missingPrices ? h('p', { class: 'small', style: 'color:var(--accent);margin-top:0' },
+        `${missingPrices} Material(ien) ohne Preis – Verbrauch davon wird mit 0 z erstattet, bis ein Admin den Preis einträgt.`) : null,
       consumableList, consumableAdd,
       consumableSets.length || setAdd ? h('div', { style: 'margin-top:14px' },
         h('div', { class: 'row spread' }, h('strong', {}, 'Sets'), setAdd),
@@ -1674,6 +1707,10 @@ async function viewRun(id) {
           h('div', { class: 'muted small' }, `Noch übrig (${unsold.length})`),
           h('strong', {}, '≈ ' + zeny(unsold.reduce((s, d) => s + (value(d) ?? 0), 0)))) : null,
       ),
+      consumption.some((c) => consumables.find((x) => x.item_id === c.item_id)?.price == null)
+        ? h('p', { class: 'small', style: 'color:var(--accent)' },
+          'Verbrauch enthält Materialien ohne Preis – sie werden mit 0 z erstattet, bis ein Admin in der Party den Preis einträgt.')
+        : null,
       missingPrice ? h('p', { class: 'small', style: 'color:var(--accent)' },
         `${missingPrice} Zuteilung(en) ohne Preis – Partypreis zählt als 0. Admin kann den Preis mit ✎ festlegen.`) : null,
       h('div', { class: 'table-wrap' }, h('table', {},
@@ -1752,9 +1789,11 @@ async function viewRun(id) {
   // ----- Verbrauchsmaterialien pro Teilnehmer -----
   let consumptionBox = null;
   const consumptionEditable = ['offen', 'muell', 'abholung', 'verkauf'].includes(status);
-  if (consumables.length || consumption.length) {
+  if (consumptionEditable || consumption.length) {
     consumables.sort(byCategory((c) => c.items?.type, (c) => c.items?.name, (c) => c.item_id));
     const nameOf = (itemId) => consumables.find((c) => c.item_id === itemId)?.items?.name ?? `#${itemId}`;
+    const noPrice = new Set(consumables.filter((c) => c.price == null).map((c) => c.item_id));
+    const costLabel = (c) => (noPrice.has(c.item_id) ? h('span', { class: 'badge warn' }, 'Preis fehlt') : zeny(c.amount * c.price));
     const canEditFor = (uid) => consumptionEditable && (uid === me.id || isSeller);
     const writeAmount = async (uid, itemId, amount) => {
       const existing = consumption.find((c) => c.user_id === uid && c.item_id === itemId);
@@ -1793,27 +1832,33 @@ async function viewRun(id) {
       const lines = mine.map((c) => {
         if (!editable) {
           return h('li', { class: 'small' }, `${zenyFmt.format(c.amount)}× ${nameOf(c.item_id)}`,
-            h('span', { class: 'muted', style: 'margin-left:auto' }, zeny(c.amount * c.price)));
+            h('span', { class: 'muted', style: 'margin-left:auto' }, costLabel(c)));
         }
         const inp = h('input', { type: 'number', min: 0, value: c.amount, class: 'amount-input' });
         const save = action(() => setAmount(p.user_id, c.item_id, Math.max(0, Math.floor(Number(inp.value) || 0))));
         inp.addEventListener('change', save);
         return h('li', { class: 'small' }, inp, nameOf(c.item_id),
-          h('span', { class: 'muted', style: 'margin-left:auto' }, zeny(c.amount * c.price)),
+          h('span', { class: 'muted', style: 'margin-left:auto' }, costLabel(c)),
           h('button', { class: 'link small', title: 'Entfernen', onclick: action(() => setAmount(p.user_id, c.item_id, 0)) }, '✕'));
       });
       let adder = null;
       // „+ Material“: Dialog mit allen Materialien der Preisliste, die in der Karte noch fehlen, plus Sets
       const free = consumables.filter((c) => !mine.some((m) => m.item_id === c.item_id) && !usual.includes(c.item_id));
-      if (editable && (free.length || usableSets.length)) {
+      if (editable) {
         const priceOf = (itemId) => consumables.find((c) => c.item_id === itemId)?.price ?? 0;
+        const inCard = new Set([...mine.map((m) => m.item_id), ...usual]);
         const add = action(async () => {
           const fields = [
             ...(usableSets.length ? [{ type: 'heading', label: 'Sets (je 1 Stück pro Set)' }] : []),
             ...usableSets.map((st) => ({ type: 'number', name: `set${st.id}`, label: st.name,
               hint: `${st.item_ids.map(nameOf).join(' + ')} · ${zeny(st.item_ids.reduce((sum, itemId) => sum + priceOf(itemId), 0))}` })),
             ...(free.length ? [{ type: 'heading', label: 'Einzeln' }] : []),
-            ...free.map((c) => ({ type: 'number', name: `i${c.item_id}`, label: c.items?.name ?? `#${c.item_id}`, hint: zeny(c.price) })),
+            ...free.map((c) => ({ type: 'number', name: `i${c.item_id}`, label: c.items?.name ?? `#${c.item_id}`,
+              hint: c.price == null ? 'Preis fehlt' : zeny(c.price) })),
+            // Material, das noch nicht auf der Preisliste steht: wird ohne Preis aufgenommen
+            { type: 'heading', label: 'Anderes Material (noch nicht auf der Preisliste)' },
+            { type: 'itemsearch', name: 'neu', exclude: inCard },
+            { type: 'number', name: 'neuAmount', label: 'Menge für das ausgewählte Material' },
           ];
           const r = await dialog({
             title: `Verbrauch von ${p.profiles.display_name}`,
@@ -1834,9 +1879,18 @@ async function viewRun(id) {
               total.set(itemId, (total.get(itemId) ?? existing) + n);
             }
           }
-          if (!total.size) return;
+          const neu = r.values.neu;
+          if (neu && amountOf('neuAmount')) {
+            if (!consumables.some((c) => c.item_id === neu.item_id)) {
+              await q(sb.from('party_consumables').insert({ party_id: run.party_id, item_id: neu.item_id }));
+              toast(`${neu.name} in die Preisliste aufgenommen – Preis legt ein Admin fest`);
+            }
+            total.set(neu.item_id, (total.get(neu.item_id) ?? 0) + amountOf('neuAmount'));
+          } else if (neu) {
+            toast(`Für ${neu.name} fehlt die Menge`, true);
+          }
           for (const [itemId, n] of total) await writeAmount(p.user_id, itemId, n);
-          rerender();
+          if (total.size) rerender();
         });
         adder = h('button', { class: 'small', style: 'margin-top:6px', onclick: add }, '+ Material');
       }

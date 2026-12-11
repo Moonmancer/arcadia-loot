@@ -194,6 +194,7 @@ button.chip.toggle { cursor: pointer; font: inherit; font-size: 12px; }
 .dialog-option { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
 .dialog-option input { margin-top: 3px; }
 .dialog-amount { align-items: center; margin-bottom: 6px; }
+.dialog-results li { padding: 4px 0; }
 .dialog-heading { margin: 10px 0 6px; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
 .dialog-buttons { justify-content: flex-end; margin-top: 14px; }
 

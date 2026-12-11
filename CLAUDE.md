@@ -130,12 +130,15 @@ Fertig:
   Vorblenden: Materialien, die ein Nutzer in den letzten 10 Runs der Party eingetragen hat, erscheinen in seiner
   Verbrauchskarte als leere Zeile („bisher üblich“); gespeichert wird erst mit Menge > 0 (nur Frontend).
   Knopf „+ Material“ öffnet einen Dialog mit Mengenfeldern für alle noch fehlenden Materialien und Sets
-  (`dialog()` kennt dafür die Feldtypen `number` und `heading`).
+  (`dialog()` kennt dafür die Feldtypen `number`, `heading` und `itemsearch`).
+  022: jedes Party-Mitglied darf Materialien aufnehmen, aber nur mit `price = null` („Preis fehlt“, Erstattung 0 z);
+  Preise setzen nur Admins (gilt dann rückwirkend für Runs vor der Auszahlung). Im „+ Material“-Dialog lässt sich
+  ein noch nicht gelistetes Item suchen; es wird ohne Preis in die Liste aufgenommen.
 - Startseite „Offen bei dir“: eigene nicht abgeholte Anteile (Runs in abholung/verkauf/auszahlung) und
   eigener Saldo in Runs der Phase auszahlung, solange nicht als ausgezahlt markiert. Abrechnung steckt in
   `settle()` in `app.js` und wird von Run-Ansicht und Startseite gemeinsam genutzt.
 - Migrationen lokal mit PGlite getestet (Auth-Stubs).
-- **Live:** Supabase-Projekt `puddakqxselbytszbzhw` (Frankfurt), Migrationen 001–021 eingespielt,
+- **Live:** Supabase-Projekt `puddakqxselbytszbzhw` (Frankfurt), Migrationen 001–022 eingespielt,
   `sync-arcadia` deployt, Secrets + Vault gesetzt, Items/Icons/Preise geladen, Cron-Jobs aktiv.
   GitHub-Repo `Moonmancer/arcadia-loot` (öffentlich); Pages aktiv (Source: GitHub Actions).
 
