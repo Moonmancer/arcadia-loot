@@ -111,6 +111,17 @@ function dialog({ title, text, items = [], fields = [], buttons }) {
             h('span', {}, o.label, o.hint ? h('span', { class: 'muted small' }, ' – ' + o.hint) : null));
         }));
       }
+      if (f.type === 'heading') return h('div', { class: 'muted small dialog-heading' }, f.label);
+      if (f.type === 'number') {
+        const n = h('input', { type: 'number', min: 0, value: f.value ?? '', placeholder: '–', class: 'amount-input' });
+        n.addEventListener('input', () => { values[f.name] = n.value; });
+        n.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') close(buttons.find((b) => b.primary)?.value ?? buttons[0].value);
+        });
+        firstInput ??= n;
+        return h('label', { class: 'dialog-option dialog-amount' }, n, h('span', {}, f.label),
+          f.hint ? h('span', { class: 'muted small', style: 'margin-left:auto' }, f.hint) : null);
+      }
       if (f.type === 'check') {
         const c = h('input', { type: 'checkbox' });
         c.checked = !!f.value;
@@ -1756,16 +1767,9 @@ async function viewRun(id) {
       }
     };
     const setAmount = async (uid, itemId, amount) => { await writeAmount(uid, itemId, amount); rerender(); };
-    // Set: jedes enthaltene Item um n erhöhen (Einzelmengen bleiben danach änderbar)
+    // Sets nur, wenn alle enthaltenen Items auf der Preisliste stehen
     const listed = new Set(consumables.map((c) => c.item_id));
     const usableSets = consumableSets.filter((st) => st.item_ids.every((itemId) => listed.has(itemId)));
-    const addSet = async (uid, st, n) => {
-      for (const itemId of st.item_ids) {
-        const existing = consumption.find((c) => c.user_id === uid && c.item_id === itemId);
-        await writeAmount(uid, itemId, (existing?.amount ?? 0) + n);
-      }
-      rerender();
-    };
     const card = (p) => {
       const mine = consumption.filter((c) => c.user_id === p.user_id)
         .sort((a, b) => nameOf(a.item_id).localeCompare(nameOf(b.item_id)));
@@ -1799,32 +1803,42 @@ async function viewRun(id) {
           h('button', { class: 'link small', title: 'Entfernen', onclick: action(() => setAmount(p.user_id, c.item_id, 0)) }, '✕'));
       });
       let adder = null;
-      const free = consumables.filter((c) => !mine.some((m) => m.item_id === c.item_id));
+      // „+ Material“: Dialog mit allen Materialien der Preisliste, die in der Karte noch fehlen, plus Sets
+      const free = consumables.filter((c) => !mine.some((m) => m.item_id === c.item_id) && !usual.includes(c.item_id));
       if (editable && (free.length || usableSets.length)) {
         const priceOf = (itemId) => consumables.find((c) => c.item_id === itemId)?.price ?? 0;
-        const sel = h('select', {}, h('option', { value: '' }, '+ Material …'),
-          usableSets.length ? h('optgroup', { label: 'Sets' }, usableSets.map((st) =>
-            h('option', { value: `set:${st.id}` },
-              `${st.name} (${zeny(st.item_ids.reduce((sum, itemId) => sum + priceOf(itemId), 0))})`))) : null,
-          free.length ? h('optgroup', { label: 'Einzeln' }, free.map((c) =>
-            h('option', { value: c.item_id }, `${c.items?.name ?? c.item_id} (${zeny(c.price)})`))) : null);
-        const amt = h('input', { type: 'number', min: 1, value: 1, class: 'amount-input' });
         const add = action(async () => {
-          if (!sel.value) return sel.focus();
-          const n = Math.max(1, Math.floor(Number(amt.value) || 1));
-          if (sel.value.startsWith('set:')) {
-            const st = usableSets.find((x) => x.id === Number(sel.value.slice(4)));
-            return addSet(p.user_id, st, n);
+          const fields = [
+            ...(usableSets.length ? [{ type: 'heading', label: 'Sets (je 1 Stück pro Set)' }] : []),
+            ...usableSets.map((st) => ({ type: 'number', name: `set${st.id}`, label: st.name,
+              hint: `${st.item_ids.map(nameOf).join(' + ')} · ${zeny(st.item_ids.reduce((sum, itemId) => sum + priceOf(itemId), 0))}` })),
+            ...(free.length ? [{ type: 'heading', label: 'Einzeln' }] : []),
+            ...free.map((c) => ({ type: 'number', name: `i${c.item_id}`, label: c.items?.name ?? `#${c.item_id}`, hint: zeny(c.price) })),
+          ];
+          const r = await dialog({
+            title: `Verbrauch von ${p.profiles.display_name}`,
+            text: 'Menge bei allem eintragen, was verbraucht wurde. Leere Felder werden ignoriert.',
+            fields,
+            buttons: [{ label: 'Hinzufügen', value: 'ok', primary: true }],
+          });
+          if (!r) return;
+          const amountOf = (key) => Math.max(0, Math.floor(Number(r.values[key]) || 0));
+          // erst Einzelmaterialien, dann Sets (die addieren auf bestehende Mengen)
+          const total = new Map();
+          for (const c of free) if (amountOf(`i${c.item_id}`)) total.set(c.item_id, amountOf(`i${c.item_id}`));
+          for (const st of usableSets) {
+            const n = amountOf(`set${st.id}`);
+            if (!n) continue;
+            for (const itemId of st.item_ids) {
+              const existing = consumption.find((c) => c.user_id === p.user_id && c.item_id === itemId)?.amount ?? 0;
+              total.set(itemId, (total.get(itemId) ?? existing) + n);
+            }
           }
-          await setAmount(p.user_id, Number(sel.value), n);
+          if (!total.size) return;
+          for (const [itemId, n] of total) await writeAmount(p.user_id, itemId, n);
+          rerender();
         });
-        amt.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
-        // Auswahl in eigener Zeile über die ganze Kartenbreite – neben Menge und Knopf wurde sie zu schmal
-        sel.classList.add('consumable-select');
-        sel.addEventListener('change', () => { if (sel.value) amt.focus(); });
-        adder = h('div', { class: 'stack', style: 'margin-top:6px' }, sel,
-          h('div', { class: 'row', style: 'flex-wrap:nowrap' }, amt, h('span', { class: 'muted small' }, '×'),
-            h('button', { class: 'small', onclick: add }, 'Hinzufügen')));
+        adder = h('button', { class: 'small', style: 'margin-top:6px', onclick: add }, '+ Material');
       }
       return h('div', { class: 'panel', style: p.user_id === me.id ? 'border-color:var(--accent)' : '' },
         h('div', { class: 'row spread' }, h('strong', {}, p.profiles.display_name), h('span', { class: 'muted small' }, zeny(sum))),

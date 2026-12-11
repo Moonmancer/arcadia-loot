@@ -144,7 +144,6 @@ td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: t
   margin-left: 6px;
 }
 .badge.warn { color: var(--accent); border-color: var(--accent); }
-select.consumable-select { width: 100%; }
 .list li.usual { color: var(--muted); }
 .consumption-cards { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 input.amount-input { width: 64px; flex: none; padding: 3px 6px; text-align: right; }
@@ -194,6 +193,8 @@ button.chip.toggle { cursor: pointer; font: inherit; font-size: 12px; }
 .dialog-field { margin-bottom: 10px; }
 .dialog-option { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
 .dialog-option input { margin-top: 3px; }
+.dialog-amount { align-items: center; margin-bottom: 6px; }
+.dialog-heading { margin: 10px 0 6px; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
 .dialog-buttons { justify-content: flex-end; margin-top: 14px; }
 
 .toast {
