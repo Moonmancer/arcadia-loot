@@ -123,11 +123,15 @@ Fertig:
   `run_consumption` (Menge pro Teilnehmer/Item; `price` per Trigger aus der Liste, Listenänderung gilt für Runs vor
   `auszahlung`). Eintragen: selbst oder Admin/Verkäufer, bis `verkauf`. `settle()` erstattet Verbrauch vor der
   Aufteilung: Anteil = (Kasse + Verkäufe − Verbrauch) ÷ Teilnehmer, „Erhält“ = Anteil + eigener Verbrauch.
+  Sets (021): `party_consumable_sets` (Name + `item_ids`), reine Eingabehilfe – „N × Set“ erhöht im Run jedes
+  Item um N, Einzelmengen bleiben änderbar. Junocamper ET (Party 2): 14 Materialien + „Bomb Set“ (Acid Bottle +
+  Bottle Grenade) vorbelegt. Abkürzungen: TT = Top-Ten-Alchemist (TT Slims = Condensed White Potion 547,
+  TT Blues = Blue Potion 505), awas = Awakening, BoR = Box of Resentment, BG = Blue Gemstone, Aloe = Aloevera.
 - Startseite „Offen bei dir“: eigene nicht abgeholte Anteile (Runs in abholung/verkauf/auszahlung) und
   eigener Saldo in Runs der Phase auszahlung, solange nicht als ausgezahlt markiert. Abrechnung steckt in
   `settle()` in `app.js` und wird von Run-Ansicht und Startseite gemeinsam genutzt.
 - Migrationen lokal mit PGlite getestet (Auth-Stubs).
-- **Live:** Supabase-Projekt `puddakqxselbytszbzhw` (Frankfurt), Migrationen 001–020 eingespielt,
+- **Live:** Supabase-Projekt `puddakqxselbytszbzhw` (Frankfurt), Migrationen 001–021 eingespielt,
   `sync-arcadia` deployt, Secrets + Vault gesetzt, Items/Icons/Preise geladen, Cron-Jobs aktiv.
   GitHub-Repo `Moonmancer/arcadia-loot` (öffentlich); Pages aktiv (Source: GitHub Actions).
 

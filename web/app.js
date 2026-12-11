@@ -408,13 +408,14 @@ function parseZeny(text) {
 
 async function viewParty(id) {
   id = Number(id);
-  const [party, members, runs, trash, consumables] = await Promise.all([
+  const [party, members, runs, trash, consumables, consumableSets] = await Promise.all([
     q(sb.from('parties').select('id, name, created_by, party_price_pct').eq('id', id).maybeSingle()),
     q(sb.from('party_members').select('user_id, role, profiles(display_name, avatar_url)').eq('party_id', id)),
     q(sb.from('runs').select('id, title, status, created_at, drops(count)').eq('party_id', id)
       .order('created_at', { ascending: false })),
     q(sb.from('party_trash').select('item_id, items(name, type, icon, slots, npc_price)').eq('party_id', id)),
     q(sb.from('party_consumables').select('item_id, price, items(name, type, icon, slots)').eq('party_id', id)),
+    q(sb.from('party_consumable_sets').select('id, name, item_ids').eq('party_id', id).order('name')),
   ]);
   if (!party) return h('p', { class: 'muted' }, 'Party nicht gefunden oder kein Zugriff.');
 
@@ -620,13 +621,57 @@ async function viewParty(id) {
     }, 300));
     consumableAdd = h('div', { class: 'stack', style: 'margin-top:12px' }, search, results);
   }
+  // Sets: Eingabehilfe, z. B. Bomb Set = Acid Bottle + Bottle Grenade (im Run wird jedes Item um N erhöht)
+  const consumableName = (itemId) => consumables.find((c) => c.item_id === itemId)?.items?.name ?? `#${itemId}`;
+  const setList = consumableSets.length
+    ? h('ul', { class: 'list' }, consumableSets.map((st) => h('li', {},
+        h('strong', {}, st.name),
+        h('span', { class: 'muted small' }, st.item_ids.map(consumableName).join(' + ')),
+        h('span', { class: 'muted small', style: 'margin-left:auto' },
+          zeny(st.item_ids.reduce((sum, itemId) => sum + (consumables.find((c) => c.item_id === itemId)?.price ?? 0), 0))),
+        isAdmin ? h('button', {
+          class: 'small danger',
+          onclick: action(async () => {
+            if (!await confirmBox('Set entfernen', `Set „${st.name}“ entfernen? Eingetragener Verbrauch bleibt.`, 'Entfernen', true)) return;
+            await q(sb.from('party_consumable_sets').delete().eq('id', st.id));
+            rerender();
+          }),
+        }, 'Entfernen') : null)))
+    : null;
+  let setAdd = null;
+  if (isAdmin && consumables.length >= 2) {
+    setAdd = h('button', {
+      class: 'small',
+      onclick: action(async () => {
+        const r = await dialog({
+          title: 'Set anlegen',
+          text: 'Ein Set trägt im Run mit einer Eingabe mehrere Materialien ein (je 1 Stück pro Set).',
+          fields: [
+            { type: 'text', name: 'name', value: '', placeholder: 'Name, z. B. Bomb Set' },
+            ...consumables.map((c) => ({ type: 'check', name: `i${c.item_id}`, value: false, label: c.items?.name ?? `#${c.item_id}` })),
+          ],
+          buttons: [{ label: 'Anlegen', value: 'ok', primary: true }],
+        });
+        if (!r) return;
+        const itemIds = consumables.filter((c) => r.values[`i${c.item_id}`]).map((c) => c.item_id);
+        if (!r.values.name?.trim()) return toast('Bitte einen Namen angeben', true);
+        if (itemIds.length < 2) return toast('Ein Set braucht mindestens zwei Materialien', true);
+        await q(sb.from('party_consumable_sets').insert({ party_id: id, name: r.values.name.trim(), item_ids: itemIds }));
+        rerender();
+      }),
+    }, 'Set anlegen');
+  }
+
   const consumableBox = h('div', {},
     h('h2', {}, `Verbrauchsmaterialien (${consumables.length})`),
     h('div', { class: 'panel' },
       h('p', { class: 'muted small', style: 'margin-top:0' },
         'Preis pro Stück, mit dem der Verbrauch eines Teilnehmers in der Abrechnung aus der Kasse erstattet wird. ' +
         'Preisänderungen gelten für alle Runs, die noch nicht in der Auszahlung sind.'),
-      consumableList, consumableAdd));
+      consumableList, consumableAdd,
+      consumableSets.length || setAdd ? h('div', { style: 'margin-top:14px' },
+        h('div', { class: 'row spread' }, h('strong', {}, 'Sets'), setAdd),
+        setList ?? h('p', { class: 'muted small', style: 'margin:4px 0 0' }, 'Noch keine Sets.')) : null));
 
   // Einladungslinks
   let inviteBox = null;
@@ -809,9 +854,10 @@ async function viewRun(id) {
     q(sb.from('run_participants').select('user_id, paid_at, profiles!run_participants_user_id_fkey(display_name)').eq('run_id', id)),
     q(sb.from('wishlist').select('item_id')),
   ]);
-  const [consumables, consumption] = await Promise.all([
+  const [consumables, consumption, consumableSets] = await Promise.all([
     q(sb.from('party_consumables').select('item_id, price, items(name, type, icon)').eq('party_id', run.party_id)),
     q(sb.from('run_consumption').select('user_id, item_id, amount, price').eq('run_id', id)),
+    q(sb.from('party_consumable_sets').select('id, name, item_ids').eq('party_id', run.party_id).order('name')),
   ]);
   // Historie der letzten 10 Runs: was wurde mit übrigen Items gemacht → Vorbelegung in „Verkauf & Rest“
   const trends = run.status === 'verkauf' ? await q(sb.rpc('leftover_trends', { p_run: id })) : [];
@@ -1685,7 +1731,7 @@ async function viewRun(id) {
     consumables.sort(byCategory((c) => c.items?.type, (c) => c.items?.name, (c) => c.item_id));
     const nameOf = (itemId) => consumables.find((c) => c.item_id === itemId)?.items?.name ?? `#${itemId}`;
     const canEditFor = (uid) => consumptionEditable && (uid === me.id || isSeller);
-    const setAmount = async (uid, itemId, amount) => {
+    const writeAmount = async (uid, itemId, amount) => {
       const existing = consumption.find((c) => c.user_id === uid && c.item_id === itemId);
       if (!amount) {
         if (existing) await q(sb.from('run_consumption').delete().eq('run_id', id).eq('user_id', uid).eq('item_id', itemId));
@@ -1693,6 +1739,16 @@ async function viewRun(id) {
         await q(sb.from('run_consumption').update({ amount }).eq('run_id', id).eq('user_id', uid).eq('item_id', itemId));
       } else {
         await q(sb.from('run_consumption').insert({ run_id: id, user_id: uid, item_id: itemId, amount }));
+      }
+    };
+    const setAmount = async (uid, itemId, amount) => { await writeAmount(uid, itemId, amount); rerender(); };
+    // Set: jedes enthaltene Item um n erhöhen (Einzelmengen bleiben danach änderbar)
+    const listed = new Set(consumables.map((c) => c.item_id));
+    const usableSets = consumableSets.filter((st) => st.item_ids.every((itemId) => listed.has(itemId)));
+    const addSet = async (uid, st, n) => {
+      for (const itemId of st.item_ids) {
+        const existing = consumption.find((c) => c.user_id === uid && c.item_id === itemId);
+        await writeAmount(uid, itemId, (existing?.amount ?? 0) + n);
       }
       rerender();
     };
@@ -1715,13 +1771,23 @@ async function viewRun(id) {
       });
       let adder = null;
       const free = consumables.filter((c) => !mine.some((m) => m.item_id === c.item_id));
-      if (editable && free.length) {
+      if (editable && (free.length || usableSets.length)) {
+        const priceOf = (itemId) => consumables.find((c) => c.item_id === itemId)?.price ?? 0;
         const sel = h('select', {}, h('option', { value: '' }, '+ Material …'),
-          free.map((c) => h('option', { value: c.item_id }, `${c.items?.name ?? c.item_id} (${zeny(c.price)})`)));
+          usableSets.length ? h('optgroup', { label: 'Sets' }, usableSets.map((st) =>
+            h('option', { value: `set:${st.id}` },
+              `${st.name} (${zeny(st.item_ids.reduce((sum, itemId) => sum + priceOf(itemId), 0))})`))) : null,
+          free.length ? h('optgroup', { label: 'Einzeln' }, free.map((c) =>
+            h('option', { value: c.item_id }, `${c.items?.name ?? c.item_id} (${zeny(c.price)})`))) : null);
         const amt = h('input', { type: 'number', min: 1, value: 1, class: 'amount-input' });
         const add = action(async () => {
           if (!sel.value) return sel.focus();
-          await setAmount(p.user_id, Number(sel.value), Math.max(1, Math.floor(Number(amt.value) || 1)));
+          const n = Math.max(1, Math.floor(Number(amt.value) || 1));
+          if (sel.value.startsWith('set:')) {
+            const st = usableSets.find((x) => x.id === Number(sel.value.slice(4)));
+            return addSet(p.user_id, st, n);
+          }
+          await setAmount(p.user_id, Number(sel.value), n);
         });
         amt.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
         adder = h('div', { class: 'row', style: 'margin-top:6px;flex-wrap:nowrap' }, amt, sel,
