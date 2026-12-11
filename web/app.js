@@ -1790,8 +1790,12 @@ async function viewRun(id) {
           await setAmount(p.user_id, Number(sel.value), n);
         });
         amt.addEventListener('keydown', (e) => e.key === 'Enter' && add(e));
-        adder = h('div', { class: 'row', style: 'margin-top:6px;flex-wrap:nowrap' }, amt, sel,
-          h('button', { class: 'small', onclick: add }, 'Hinzufügen'));
+        // Auswahl in eigener Zeile über die ganze Kartenbreite – neben Menge und Knopf wurde sie zu schmal
+        sel.classList.add('consumable-select');
+        sel.addEventListener('change', () => { if (sel.value) amt.focus(); });
+        adder = h('div', { class: 'stack', style: 'margin-top:6px' }, sel,
+          h('div', { class: 'row', style: 'flex-wrap:nowrap' }, amt, h('span', { class: 'muted small' }, '×'),
+            h('button', { class: 'small', onclick: add }, 'Hinzufügen')));
       }
       return h('div', { class: 'panel', style: p.user_id === me.id ? 'border-color:var(--accent)' : '' },
         h('div', { class: 'row spread' }, h('strong', {}, p.profiles.display_name), h('span', { class: 'muted small' }, zeny(sum))),
@@ -1805,7 +1809,7 @@ async function viewRun(id) {
         ? 'Was jeder während des Runs verbraucht hat – wird in der Abrechnung aus der Kasse erstattet. ' +
           'Jeder trägt für sich ein, Admins und Verkäufer für alle. Ab der Auszahlung fest.'
         : 'Verbrauch ist ab der Auszahlung fest.'),
-      h('div', { class: 'cards' }, [...participants]
+      h('div', { class: 'cards consumption-cards' }, [...participants]
         .sort((a, b) => (a.user_id === me.id ? -1 : b.user_id === me.id ? 1 : 0))
         .map(card)));
   }
