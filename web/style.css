@@ -145,6 +145,7 @@ td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: t
 }
 .badge.warn { color: var(--accent); border-color: var(--accent); }
 select.consumable-select { width: 100%; }
+.list li.usual { color: var(--muted); }
 .consumption-cards { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 input.amount-input { width: 64px; flex: none; padding: 3px 6px; text-align: right; }
 input.price-input { width: 92px; flex: none; padding: 3px 6px; text-align: right; font-variant-numeric: tabular-nums; }

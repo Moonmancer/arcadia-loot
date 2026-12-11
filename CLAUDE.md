@@ -127,6 +127,8 @@ Fertig:
   Item um N, Einzelmengen bleiben änderbar. Junocamper ET (Party 2): 14 Materialien + „Bomb Set“ (Acid Bottle +
   Bottle Grenade) vorbelegt. Abkürzungen: TT = Top-Ten-Alchemist (TT Slims = Condensed White Potion 547,
   TT Blues = Blue Potion 505), awas = Awakening, BoR = Box of Resentment, BG = Blue Gemstone, Aloe = Aloevera.
+  Vorblenden: Materialien, die ein Nutzer in den letzten 10 Runs der Party eingetragen hat, erscheinen in seiner
+  Verbrauchskarte als leere Zeile („bisher üblich“); gespeichert wird erst mit Menge > 0 (nur Frontend).
 - Startseite „Offen bei dir“: eigene nicht abgeholte Anteile (Runs in abholung/verkauf/auszahlung) und
   eigener Saldo in Runs der Phase auszahlung, solange nicht als ausgezahlt markiert. Abrechnung steckt in
   `settle()` in `app.js` und wird von Run-Ansicht und Startseite gemeinsam genutzt.

@@ -859,6 +859,20 @@ async function viewRun(id) {
     q(sb.from('run_consumption').select('user_id, item_id, amount, price').eq('run_id', id)),
     q(sb.from('party_consumable_sets').select('id, name, item_ids').eq('party_id', run.party_id).order('name')),
   ]);
+  // Verbrauch aus den letzten 10 Runs der Party: pro Nutzer die Materialien, die er schon einmal eingetragen hat,
+  // werden in der Verbrauchskarte als leere Zeilen vorgeblendet (nur bis zur Auszahlung gebraucht)
+  let usualUse = new Map();
+  if (['offen', 'muell', 'abholung', 'verkauf'].includes(run.status)) {
+    const prevRuns = await q(sb.from('runs').select('id').eq('party_id', run.party_id).neq('id', id)
+      .order('created_at', { ascending: false }).limit(10));
+    if (prevRuns.length) {
+      const prev = await q(sb.from('run_consumption').select('user_id, item_id').in('run_id', prevRuns.map((r) => r.id)));
+      for (const c of prev) {
+        if (!usualUse.has(c.user_id)) usualUse.set(c.user_id, new Set());
+        usualUse.get(c.user_id).add(c.item_id);
+      }
+    }
+  }
   // Historie der letzten 10 Runs: was wurde mit übrigen Items gemacht → Vorbelegung in „Verkauf & Rest“
   const trends = run.status === 'verkauf' ? await q(sb.rpc('leftover_trends', { p_run: id })) : [];
   const trendBy = new Map(trends.map((t) => [t.item_id, t]));
@@ -1757,6 +1771,21 @@ async function viewRun(id) {
         .sort((a, b) => nameOf(a.item_id).localeCompare(nameOf(b.item_id)));
       const sum = mine.reduce((s, c) => s + c.amount * c.price, 0);
       const editable = canEditFor(p.user_id);
+      // Vorgeblendet: Materialien aus früheren Runs, noch ohne Menge (erst mit Menge > 0 gespeichert)
+      const listed = new Set(consumables.map((c) => c.item_id));
+      const usual = editable ? [...(usualUse.get(p.user_id) ?? [])]
+        .filter((itemId) => listed.has(itemId) && !mine.some((m) => m.item_id === itemId))
+        .sort((a, b) => nameOf(a).localeCompare(nameOf(b))) : [];
+      const usualLines = usual.map((itemId) => {
+        const inp = h('input', { type: 'number', min: 0, value: '', placeholder: '–', class: 'amount-input' });
+        inp.addEventListener('change', action(async () => {
+          const n = Math.max(0, Math.floor(Number(inp.value) || 0));
+          if (n) await setAmount(p.user_id, itemId, n);
+        }));
+        inp.addEventListener('keydown', (e) => e.key === 'Enter' && inp.blur());
+        return h('li', { class: 'small usual', title: 'In früheren Runs verbraucht – Menge eintragen' }, inp, nameOf(itemId),
+          h('span', { class: 'muted', style: 'margin-left:auto' }, 'bisher üblich'));
+      });
       const lines = mine.map((c) => {
         if (!editable) {
           return h('li', { class: 'small' }, `${zenyFmt.format(c.amount)}× ${nameOf(c.item_id)}`,
@@ -1799,7 +1828,8 @@ async function viewRun(id) {
       }
       return h('div', { class: 'panel', style: p.user_id === me.id ? 'border-color:var(--accent)' : '' },
         h('div', { class: 'row spread' }, h('strong', {}, p.profiles.display_name), h('span', { class: 'muted small' }, zeny(sum))),
-        mine.length ? h('ul', { class: 'list' }, lines) : h('p', { class: 'muted small', style: 'margin:4px 0' }, 'Nichts eingetragen.'),
+        mine.length || usualLines.length ? h('ul', { class: 'list' }, lines, usualLines)
+          : h('p', { class: 'muted small', style: 'margin:4px 0' }, 'Nichts eingetragen.'),
         adder);
     };
     const totalUsed = consumption.reduce((s, c) => s + c.amount * c.price, 0);
